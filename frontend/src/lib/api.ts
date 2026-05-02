@@ -1,0 +1,204 @@
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+
+type RequestOptions = RequestInit & {
+  params?: Record<string, string | number | boolean | undefined>;
+};
+
+type ApiErrorPayload = {
+  detail?: string | { error?: string; message?: string };
+};
+
+function buildUrl(path: string, params?: RequestOptions["params"]): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const url = new URL(`${API_BASE_URL}${normalizedPath}`);
+
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined) {
+        url.searchParams.append(key, String(value));
+      }
+    }
+  }
+
+  return url.toString();
+}
+
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { params, headers, ...rest } = options;
+
+  const response = await fetch(buildUrl(path, params), {
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...headers,
+    },
+    ...rest,
+  });
+
+  if (!response.ok) {
+    let message = `API request failed with status ${response.status}`;
+
+    try {
+      const payload = (await response.json()) as ApiErrorPayload;
+      if (typeof payload.detail === "string") {
+        message = payload.detail;
+      } else if (payload.detail?.message) {
+        message = payload.detail.message;
+      }
+    } catch {
+      // Fall back to the default message when the response body is empty or not JSON.
+    }
+
+    throw new Error(message);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+export async function streamChat(
+  messages: Array<{ role: "user" | "assistant"; content: string }>,
+  onToken: (token: string) => void,
+): Promise<void> {
+  const response = await fetch(buildUrl("/api/chat"), {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messages }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Chat request failed: ${response.status}`);
+  }
+
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      if (!line.startsWith("data: ")) continue;
+      const data = line.slice(6);
+      if (data === "[DONE]") return;
+      try {
+        onToken(JSON.parse(data) as string);
+      } catch {
+        // skip malformed lines
+      }
+    }
+  }
+}
+
+// ── Auth ──────────────────────────────────────────────────────────────────────
+
+import type { Thread, User } from "../types";
+
+export async function getMe(): Promise<User> {
+  return apiRequest<User>("/api/auth/me");
+}
+
+export async function loginUser(email: string, password: string): Promise<User> {
+  return apiRequest<User>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function loginWithGoogle(credential: string): Promise<User> {
+  return apiRequest<User>("/api/auth/google", {
+    method: "POST",
+    body: JSON.stringify({ credential }),
+  });
+}
+
+export async function registerUser(email: string, password: string): Promise<User> {
+  return apiRequest<User>("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function logoutUser(): Promise<void> {
+  await apiRequest<void>("/api/auth/logout", { method: "POST" });
+}
+
+// ── Threads ───────────────────────────────────────────────────────────────────
+
+export async function getThreads(): Promise<Thread[]> {
+  return apiRequest<Thread[]>("/api/threads");
+}
+
+export async function createThread(): Promise<Thread> {
+  return apiRequest<Thread>("/api/threads", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function updateThread(threadId: string, title: string): Promise<Thread> {
+  return apiRequest<Thread>(`/api/threads/${threadId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function deleteThread(threadId: string): Promise<void> {
+  await apiRequest<void>(`/api/threads/${threadId}`, { method: "DELETE" });
+}
+
+export async function getThreadMessages(
+  threadId: string,
+): Promise<Array<{ id: string; role: string; content: string }>> {
+  return apiRequest(`/api/threads/${threadId}/messages`);
+}
+
+// ── Streaming chat (thread-scoped) ────────────────────────────────────────────
+
+export async function streamChatInThread(
+  threadId: string,
+  content: string,
+  onToken: (token: string) => void,
+): Promise<void> {
+  const response = await fetch(buildUrl(`/api/chat/${threadId}`), {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Chat request failed: ${response.status}`);
+  }
+
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      if (!line.startsWith("data: ")) continue;
+      const data = line.slice(6);
+      if (data === "[DONE]") return;
+      try {
+        onToken(JSON.parse(data) as string);
+      } catch {
+        // skip malformed lines
+      }
+    }
+  }
+}

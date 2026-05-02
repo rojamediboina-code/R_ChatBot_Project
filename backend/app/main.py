@@ -1,0 +1,40 @@
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.auth import router as auth_router
+from app.api.chat import router as chat_router
+from app.api.threads import router as threads_router
+from app.core.config import settings
+
+app = FastAPI(title=settings.APP_NAME)
+
+origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
+if origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+
+@app.on_event("startup")
+async def startup() -> None:
+    from app.db.session import init_db
+    try:
+        await init_db()
+    except Exception as e:
+        import sys
+        print(f"WARNING: Database initialization failed: {e}", file=sys.stderr)
+        print("WARNING: Backend is running without database. Auth endpoints will fail.", file=sys.stderr)
+
+
+app.include_router(auth_router)
+app.include_router(threads_router)
+app.include_router(chat_router)
+
+
+@app.get("/health")
+async def health_check() -> dict[str, str]:
+    return {"status": "ok"}
