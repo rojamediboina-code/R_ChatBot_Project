@@ -1,9 +1,16 @@
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
+from app.api.db_query import router as db_query_router
+from app.api.models import router as models_router
 from app.api.threads import router as threads_router
+from app.api.upload import router as upload_router
+from app.api.upload import _get_upload_dir
 from app.core.config import settings
 
 app = FastAPI(title=settings.APP_NAME)
@@ -33,6 +40,12 @@ async def startup() -> None:
 app.include_router(auth_router)
 app.include_router(threads_router)
 app.include_router(chat_router)
+app.include_router(db_query_router)
+app.include_router(models_router)
+app.include_router(upload_router)
+
+# Serve uploaded files as static assets at /api/uploads/<filename>
+app.mount("/api/uploads", StaticFiles(directory=str(_get_upload_dir())), name="uploads")
 
 
 @app.get("/health")

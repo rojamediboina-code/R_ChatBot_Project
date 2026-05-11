@@ -1,3 +1,5 @@
+import type { DatabaseQueryResult } from "../types";
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
 type RequestOptions = RequestInit & {
@@ -6,6 +8,8 @@ type RequestOptions = RequestInit & {
 
 type ApiErrorPayload = {
   detail?: string | { error?: string; message?: string };
+  error?: string;
+  message?: string;
 };
 
 function buildUrl(path: string, params?: RequestOptions["params"]): string {
@@ -44,6 +48,12 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
         message = payload.detail;
       } else if (payload.detail?.message) {
         message = payload.detail.message;
+      } else if (payload.detail?.error) {
+        message = payload.detail.error;
+      } else if (payload.error) {
+        message = payload.error;
+      } else if (payload.message) {
+        message = payload.message;
       }
     } catch {
       // Fall back to the default message when the response body is empty or not JSON.
@@ -167,12 +177,18 @@ export async function streamChatInThread(
   threadId: string,
   content: string,
   onToken: (token: string) => void,
+  attachments?: Array<{ kind: string; url?: string; name?: string; mime_type?: string }>,
+  model?: string,
 ): Promise<void> {
   const response = await fetch(buildUrl(`/api/chat/${threadId}`), {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({
+      content,
+      model: model ?? null,
+      attachments: attachments ?? [],
+    }),
   });
 
   if (!response.ok) {
@@ -201,4 +217,144 @@ export async function streamChatInThread(
       }
     }
   }
+}
+
+export async function generateImageInThread(
+  threadId: string,
+  input: {
+    prompt: string;
+    style?: string;
+    size?: "1024x1024" | "1536x1024" | "1024x1536";
+  },
+  model?: string,
+): Promise<{ image_url: string; prompt: string; model: string; assistant_content: string }> {
+  return apiRequest(`/api/chat/${threadId}/image`, {
+    method: "POST",
+    body: JSON.stringify({
+      prompt: input.prompt,
+      style: input.style ?? null,
+      size: input.size ?? null,
+      model: model ?? null,
+    }),
+  });
+}
+
+export async function queryDatabase(
+  question: string,
+  model?: string,
+): Promise<{ sql: string; explanation: string; results?: DatabaseQueryResult; error?: string }> {
+  const data = await apiRequest<{
+    sql: string;
+    explanation: string;
+    error?: string;
+    results?: {
+      columns: string[];
+      rows: Record<string, unknown>[];
+      row_count: number;
+      execution_time_ms: number;
+    };
+  }>("/api/db/query", {
+    method: "POST",
+    body: JSON.stringify({ question, model: model ?? null }),
+  });
+
+  return {
+    sql: data.sql,
+    explanation: data.explanation,
+    error: data.error,
+    results: data.results
+      ? {
+          columns: data.results.columns,
+          rows: data.results.rows,
+          rowCount: data.results.row_count,
+          executionTimeMs: data.results.execution_time_ms,
+        }
+      : undefined,
+  };
+}
+
+// -- File upload ---------------------------------------------------------------
+
+export async function getModels(): Promise<string[]> {
+  const data = await apiRequest<{ models: string[] }>("/api/models");
+  return data.models;
+}
+
+export async function uploadFile(
+  file: File,
+  threadId?: string,
+): Promise<{ url: string; indexed?: boolean; file_id?: string }> {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (threadId) {
+    formData.append('thread_id', threadId);
+  }
+  const response = await fetch(buildUrl('/api/upload'), {
+    method: 'POST',
+    credentials: 'include',
+    body: formData,
+  });
+  if (!response.ok) {
+    let message = `Upload failed: ${response.status}`;
+    try {
+      const payload = (await response.json()) as ApiErrorPayload;
+      if (typeof payload.detail === 'string') message = payload.detail;
+      else if (payload.detail?.message) message = payload.detail.message;
+    } catch { /* ignore */ }
+    throw new Error(message);
+  }
+  return (await response.json()) as { url: string; indexed?: boolean; file_id?: string };
+}
+
+export async function getRagFiles(
+  threadId: string,
+): Promise<Array<{ file_id: string; filename: string }>> {
+  const data = await apiRequest<{ files: Array<{ file_id: string; filename: string }> }>(
+    `/api/chat/${threadId}/rag`,
+  );
+  return data.files;
+}
+
+export async function reindexThreadRag(
+  threadId: string,
+): Promise<{
+  indexed_files: number;
+  indexed_chunks: number;
+  skipped_files: number;
+  files: Array<{ file_id: string; filename: string }>;
+}> {
+  return apiRequest(`/api/chat/${threadId}/rag/reindex`, {
+    method: "POST",
+  });
+}
+
+export async function getThreadImages(
+  threadId: string,
+): Promise<
+  Array<{
+    id: string;
+    thread_id: string | null;
+    message_id: string | null;
+    source: "uploaded" | "generated";
+    storage_url: string;
+    mime_type: string;
+    original_filename: string | null;
+    prompt: string | null;
+    created_at: string;
+  }>
+> {
+  const data = await apiRequest<{
+    images: Array<{
+      id: string;
+      thread_id: string | null;
+      message_id: string | null;
+      source: "uploaded" | "generated";
+      storage_url: string;
+      mime_type: string;
+      original_filename: string | null;
+      prompt: string | null;
+      created_at: string;
+    }>;
+  }>(`/api/chat/${threadId}/images`);
+  return data.images;
 }

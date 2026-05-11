@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     LITELLM_USER_ID: str = ""
     LLM_MODEL: str = ""
     LITELLM_EMBEDDING_MODEL: str = ""
-    IMAGE_GEN_MODEL: str = ""
+    IMAGE_GEN_MODEL: str = "gemini/gemini-2.5-flash-image-preview"
     THREAD_TITLE_STYLE: str = "concise"
 
     GOOGLE_CLIENT_ID: str = ""
@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     GOOGLE_REDIRECT_URI: str = ""
 
     CHROMA_PERSIST_DIR: str = ""
+    RAG_TOP_K: int = 10
+    RAG_MAX_CONTEXT_CHARS: int = 12000
+    RAG_ENFORCE_CITATIONS: bool = True
 
     GOOGLE_SERVICE_ACCOUNT_JSON: str = ""
 

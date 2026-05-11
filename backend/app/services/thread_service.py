@@ -62,6 +62,25 @@ async def get_thread_messages(db: AsyncSession, thread_id: uuid.UUID) -> list[Me
     return list(result.scalars().all())
 
 
+async def get_recent_thread_messages(
+    db: AsyncSession,
+    thread_id: uuid.UUID,
+    conversation_count: int = 5,
+) -> list[Message]:
+    message_limit = max(conversation_count * 2, 0)
+    if message_limit == 0:
+        return []
+
+    result = await db.execute(
+        select(Message)
+        .where(Message.thread_id == thread_id)
+        .order_by(Message.created_at.desc())
+        .limit(message_limit)
+    )
+    recent_messages = list(result.scalars().all())
+    return list(reversed(recent_messages))
+
+
 async def save_message(
     db: AsyncSession, thread_id: uuid.UUID, role: str, content: str
 ) -> Message:

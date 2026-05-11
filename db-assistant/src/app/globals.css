@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Global base styles ─────────────────────────────────────────────────────── */
+:root {
+  --bg-primary: #030712;    /* gray-950 */
+  --bg-secondary: #111827;  /* gray-900 */
+  --bg-tertiary: #1f2937;   /* gray-800 */
+  --border-color: #374151;  /* gray-700 */
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  background-color: var(--bg-primary);
+  color: #f9fafb;
+}
+
+/* ── Custom scrollbar (WebKit) ──────────────────────────────────────────────── */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-secondary);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #4b5563;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #6b7280;
+}
+
+/* ── Textarea auto-height utility ───────────────────────────────────────────── */
+textarea {
+  field-sizing: content;   /* Chrome 123+ native auto-height */
+}
+
+/* ── Code / pre blocks ──────────────────────────────────────────────────────── */
+pre {
+  font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', ui-monospace,
+    SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  tab-size: 2;
+}
+
+/* ── Smooth transitions ─────────────────────────────────────────────────────── */
+button,
+a {
+  transition-property: color, background-color, border-color, opacity;
+  transition-duration: 150ms;
+  transition-timing-function: ease-in-out;
+}

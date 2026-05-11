@@ -25,8 +25,10 @@ httpx
 
 pillow
 pypdf
+python-docx
 pandas
 openpyxl
+xlrd
 gspread
 google-auth
 google-auth-oauthlib

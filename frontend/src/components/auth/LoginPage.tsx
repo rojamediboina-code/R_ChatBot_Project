@@ -140,7 +140,7 @@ export default function LoginPage() {
       <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
         {/* Logo */}
         <div className="mb-6 flex flex-col items-center gap-2">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-600">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-cyan-600">
             <span className="text-lg font-bold text-white">AI</span>
           </div>
           <h1 className="text-xl font-semibold text-slate-900">Amzur AI Chat</h1>
@@ -174,7 +174,7 @@ export default function LoginPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@amzur.com"
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
             />
           </div>
 
@@ -186,7 +186,7 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500"
             />
           </div>
 
@@ -197,7 +197,7 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={isLoading}
-            className="rounded-lg bg-indigo-600 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            className="rounded-lg bg-cyan-600 py-2 text-sm font-medium text-white hover:bg-cyan-700 disabled:opacity-50"
           >
             {isLoading ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}
           </button>

@@ -41,14 +41,14 @@ export function ThreadSidebar({
               <li key={thread.id}>
                 <div
                   className={`group flex items-center gap-1 rounded-lg px-2 py-1 ${
-                    activeThreadId === thread.id ? "bg-indigo-100" : "hover:bg-slate-200"
+                    activeThreadId === thread.id ? "bg-cyan-100" : "hover:bg-slate-200"
                   }`}
                 >
                   <button
                     onClick={() => onSelect(thread.id)}
                     className={`flex-1 truncate rounded-md px-1 py-1 text-left text-sm transition-colors ${
                       activeThreadId === thread.id
-                        ? "font-medium text-indigo-800"
+                        ? "font-medium text-cyan-800"
                         : "text-slate-700"
                     }`}
                     title={thread.title}
