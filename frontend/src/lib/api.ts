@@ -328,6 +328,53 @@ export async function reindexThreadRag(
   });
 }
 
+// ── Dataframe Query ────────────────────────────────────────────────────────────
+
+export interface DataframeQueryResponse {
+  answer: string;
+  source_type: "file" | "google_sheet";
+  source_name: string;
+  row_count: number;
+  column_count: number;
+  columns: string[];
+  error?: string | null;
+}
+
+export async function queryDataframe(payload: {
+  question: string;
+  model?: string;
+  file?: File;
+  google_sheet_id?: string;
+  google_sheet_url?: string;
+  worksheet?: string;
+}): Promise<DataframeQueryResponse> {
+  const form = new FormData();
+  form.append("question", payload.question);
+  if (payload.model) form.append("model", payload.model);
+  if (payload.file) form.append("file", payload.file);
+  if (payload.google_sheet_id) form.append("google_sheet_id", payload.google_sheet_id);
+  if (payload.google_sheet_url) form.append("google_sheet_url", payload.google_sheet_url);
+  if (payload.worksheet) form.append("worksheet", payload.worksheet);
+
+  const response = await fetch(buildUrl("/api/dataframe/query"), {
+    method: "POST",
+    credentials: "include",
+    body: form,
+  });
+
+  if (!response.ok) {
+    let message = `Dataframe query failed: ${response.status}`;
+    try {
+      const payload = (await response.json()) as ApiErrorPayload;
+      if (typeof payload.detail === "string") message = payload.detail;
+      else if (payload.detail?.message) message = payload.detail.message;
+    } catch { /* ignore */ }
+    throw new Error(message);
+  }
+
+  return (await response.json()) as DataframeQueryResponse;
+}
+
 export async function getThreadImages(
   threadId: string,
 ): Promise<

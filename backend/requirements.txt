@@ -13,6 +13,7 @@ psycopg2-binary
 openai
 langchain
 langchain-core
+langchain-experimental
 langchain-openai
 langgraph
 chromadb
@@ -27,6 +28,7 @@ pillow
 pypdf
 python-docx
 pandas
+tabulate
 openpyxl
 xlrd
 gspread

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useAuth } from "../context/AuthContext";
+import { DataframeQueryPanel } from "../components/chat/DataframeQueryPanel";
 import { InputBar } from "../components/chat/InputBar";
 import { MessageList } from "../components/chat/MessageList";
 import { ModelSelector } from "../components/chat/ModelSelector";
@@ -21,7 +22,7 @@ import {
 } from "../lib/api";
 import type { Attachment, ChatMessage, Thread, ThreadImageAsset } from "../types";
 
-type QueryMode = "chat" | "database";
+type QueryMode = "chat" | "database" | "dataframe";
 
 function formatTextAttachmentsForLLM(attachments: Attachment[]): string {
   return attachments
@@ -386,7 +387,7 @@ export default function ChatPage() {
         <div className="flex-1">
           <h1 className="text-sm font-semibold text-slate-900">Amzur AI Chat</h1>
           <p className="text-xs text-slate-500">
-            {queryMode === "database" ? "Natural language SQL over Supabase" : "Powered by LiteLLM"}
+            {queryMode === "database" ? "Natural language SQL over Supabase" : queryMode === "dataframe" ? "Query CSV, XLSX or Google Sheets with AI" : "Powered by LiteLLM"}
           </p>
         </div>
         <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs">
@@ -403,6 +404,13 @@ export default function ChatPage() {
             className={`rounded-md px-3 py-1 font-medium ${queryMode === "database" ? "bg-white text-cyan-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
           >
             Database
+          </button>
+          <button
+            type="button"
+            onClick={() => setQueryMode("dataframe")}
+            className={`rounded-md px-3 py-1 font-medium ${queryMode === "dataframe" ? "bg-white text-cyan-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
+          >
+            📊 Spreadsheet
           </button>
         </div>
         <ModelSelector
@@ -438,6 +446,14 @@ export default function ChatPage() {
 
         {/* Chat area */}
         <div className="flex flex-1 flex-col overflow-hidden">
+
+          {/* Dataframe Query Panel - full area takeover when active */}
+          {queryMode === "dataframe" && (
+            <DataframeQueryPanel selectedModel={selectedModel || undefined} />
+          )}
+
+          {queryMode !== "dataframe" && (
+          <>
           <div className="flex-1 overflow-y-auto">
             {!activeThreadId ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-slate-400">
@@ -539,6 +555,8 @@ export default function ChatPage() {
             }
             allowAttachments={queryMode === "chat"}
           />
+          </>
+          )}
         </div>
       </div>
     </div>
