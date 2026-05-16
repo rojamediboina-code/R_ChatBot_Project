@@ -1,4 +1,9 @@
-import type { DatabaseQueryResult } from "../types";
+import type {
+  DatabaseQueryResult,
+  ResearchSession,
+  ResearchStreamEvent,
+  ResearchUpdate,
+} from "../types";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
@@ -404,4 +409,86 @@ export async function getThreadImages(
     }>;
   }>(`/api/chat/${threadId}/images`);
   return data.images;
+}
+
+export async function createResearchSession(payload: {
+  topic: string;
+  include_pdf_reading?: boolean;
+  max_iterations?: number;
+  max_papers_per_iteration?: number;
+  model?: string;
+}): Promise<ResearchSession> {
+  return apiRequest<ResearchSession>("/api/research/sessions", {
+    method: "POST",
+    body: JSON.stringify({
+      topic: payload.topic,
+      include_pdf_reading: payload.include_pdf_reading ?? false,
+      max_iterations: payload.max_iterations ?? 3,
+      max_papers_per_iteration: payload.max_papers_per_iteration ?? 8,
+      model: payload.model ?? null,
+    }),
+  });
+}
+
+export async function getResearchSessions(): Promise<ResearchSession[]> {
+  return apiRequest<ResearchSession[]>("/api/research/sessions");
+}
+
+export async function getResearchSession(sessionId: string): Promise<ResearchSession> {
+  return apiRequest<ResearchSession>(`/api/research/sessions/${sessionId}`);
+}
+
+export async function getResearchUpdates(sessionId: string): Promise<ResearchUpdate[]> {
+  return apiRequest<ResearchUpdate[]>(`/api/research/sessions/${sessionId}/updates`);
+}
+
+export async function deleteResearchSession(sessionId: string): Promise<void> {
+  await apiRequest<void>(`/api/research/sessions/${sessionId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function runResearchSession(
+  sessionId: string,
+  onEvent: (event: ResearchStreamEvent) => void,
+): Promise<void> {
+  const response = await fetch(buildUrl(`/api/research/sessions/${sessionId}/run`), {
+    method: "POST",
+    credentials: "include",
+  });
+
+  if (!response.ok) {
+    let message = `Research run failed: ${response.status}`;
+    try {
+      const payload = (await response.json()) as ApiErrorPayload;
+      if (typeof payload.detail === "string") message = payload.detail;
+      else if (payload.detail?.message) message = payload.detail.message;
+    } catch {
+      // ignore
+    }
+    throw new Error(message);
+  }
+
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      if (!line.startsWith("data: ")) continue;
+      const data = line.slice(6).trim();
+      if (data === "[DONE]") return;
+      try {
+        onEvent(JSON.parse(data) as ResearchStreamEvent);
+      } catch {
+        // skip malformed lines
+      }
+    }
+  }
 }

@@ -9,6 +9,7 @@ from app.api.chat import router as chat_router
 from app.api.dataframe_query import router as dataframe_query_router
 from app.api.db_query import router as db_query_router
 from app.api.models import router as models_router
+from app.api.research_digest import router as research_digest_router
 from app.api.threads import router as threads_router
 from app.api.upload import router as upload_router
 from app.api.upload import _get_upload_dir
@@ -41,6 +42,7 @@ async def startup() -> None:
 app.include_router(auth_router)
 app.include_router(threads_router)
 app.include_router(chat_router)
+app.include_router(research_digest_router)
 app.include_router(dataframe_query_router)
 app.include_router(db_query_router)
 app.include_router(models_router)

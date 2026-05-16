@@ -11,6 +11,7 @@ asyncpg
 psycopg2-binary
 
 openai
+arxiv
 langchain
 langchain-core
 langchain-experimental

@@ -6,6 +6,8 @@ import { InputBar } from "../components/chat/InputBar";
 import { MessageList } from "../components/chat/MessageList";
 import { ModelSelector } from "../components/chat/ModelSelector";
 import { ThreadSidebar } from "../components/chat/ThreadSidebar";
+import { ResearchDigestPanel } from "../components/chat/ResearchDigestPanel";
+import { TicTacToePanel } from "../components/chat/TicTacToePanel";
 import {
   createThread,
   deleteThread,
@@ -22,7 +24,7 @@ import {
 } from "../lib/api";
 import type { Attachment, ChatMessage, Thread, ThreadImageAsset } from "../types";
 
-type QueryMode = "chat" | "database" | "dataframe";
+type QueryMode = "chat" | "database" | "dataframe" | "research" | "tictactoe";
 
 function formatTextAttachmentsForLLM(attachments: Attachment[]): string {
   return attachments
@@ -387,7 +389,15 @@ export default function ChatPage() {
         <div className="flex-1">
           <h1 className="text-sm font-semibold text-slate-900">Amzur AI Chat</h1>
           <p className="text-xs text-slate-500">
-            {queryMode === "database" ? "Natural language SQL over Supabase" : queryMode === "dataframe" ? "Query CSV, XLSX or Google Sheets with AI" : "Powered by LiteLLM"}
+            {queryMode === "database"
+              ? "Natural language SQL over Supabase"
+              : queryMode === "dataframe"
+                ? "Query CSV, XLSX or Google Sheets with AI"
+                : queryMode === "research"
+                  ? "Autonomous arXiv research digest agent"
+                  : queryMode === "tictactoe"
+                    ? "Play Tic Tac Toe against an AI agent"
+                  : "Powered by LiteLLM"}
           </p>
         </div>
         <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs">
@@ -411,6 +421,20 @@ export default function ChatPage() {
             className={`rounded-md px-3 py-1 font-medium ${queryMode === "dataframe" ? "bg-white text-cyan-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
           >
             📊 Spreadsheet
+          </button>
+          <button
+            type="button"
+            onClick={() => setQueryMode("research")}
+            className={`rounded-md px-3 py-1 font-medium ${queryMode === "research" ? "bg-white text-cyan-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
+          >
+            Research
+          </button>
+          <button
+            type="button"
+            onClick={() => setQueryMode("tictactoe")}
+            className={`rounded-md px-3 py-1 font-medium ${queryMode === "tictactoe" ? "bg-white text-cyan-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
+          >
+            TIC TAC TOE
           </button>
         </div>
         <ModelSelector
@@ -446,13 +470,18 @@ export default function ChatPage() {
 
         {/* Chat area */}
         <div className="flex flex-1 flex-col overflow-hidden">
-
           {/* Dataframe Query Panel - full area takeover when active */}
           {queryMode === "dataframe" && (
             <DataframeQueryPanel selectedModel={selectedModel || undefined} />
           )}
 
-          {queryMode !== "dataframe" && (
+          {queryMode === "research" && (
+            <ResearchDigestPanel selectedModel={selectedModel || undefined} />
+          )}
+
+          {queryMode === "tictactoe" && <TicTacToePanel />}
+
+          {queryMode !== "dataframe" && queryMode !== "research" && queryMode !== "tictactoe" && (
           <>
           <div className="flex-1 overflow-y-auto">
             {!activeThreadId ? (

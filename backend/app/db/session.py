@@ -21,6 +21,8 @@ async def get_db_session() -> AsyncSession:
 async def init_db() -> None:
     import app.models.image_asset  # noqa: F401
     import app.models.message  # noqa: F401
+    import app.models.research_session  # noqa: F401
+    import app.models.research_update  # noqa: F401
     import app.models.thread_attachment  # noqa: F401
     import app.models.thread  # noqa: F401
     import app.models.user  # noqa: F401

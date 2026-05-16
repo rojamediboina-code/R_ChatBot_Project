@@ -62,3 +62,74 @@ export interface ThreadImageAsset {
   prompt: string | null;
   created_at: string;
 }
+
+export interface ResearchImportantPaper {
+  title: string;
+  arxiv_id: string;
+  url: string;
+  published?: string | null;
+  quality_score: number;
+  relevance_note: string;
+}
+
+export interface ResearchDigestReport {
+  executive_summary: string;
+  key_findings: string[];
+  important_papers: ResearchImportantPaper[];
+  emerging_trends: string[];
+  contradictions: string[];
+  open_problems: string[];
+  future_directions: string[];
+  references: string[];
+}
+
+export interface ResearchSession {
+  id: string;
+  topic: string;
+  model?: string | null;
+  include_pdf_reading: boolean;
+  max_iterations: number;
+  max_papers_per_iteration: number;
+  status: "pending" | "running" | "completed" | "failed";
+  iterations_completed: number;
+  error_message?: string | null;
+  report?: ResearchDigestReport | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ResearchUpdate {
+  id: string;
+  session_id: string;
+  step_index: number;
+  event_type: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export type ResearchStreamEvent =
+  | { type: "status"; stage?: string; iteration?: number; message: string }
+  | {
+      type: "paper";
+      iteration: number;
+      paper: {
+        arxiv_id: string;
+        title: string;
+        url: string;
+        published?: string | null;
+        quality_score: number;
+      };
+    }
+  | {
+      type: "iteration_complete";
+      iteration: number;
+      new_papers: number;
+      total_papers: number;
+      coverage_score: number;
+      enough_information: boolean;
+    }
+  | { type: "query_refined"; iteration: number; next_query: string }
+  | { type: "decision"; decision: string; message: string; coverage_score?: number }
+  | { type: "warning"; stage?: string; iteration?: number; message: string }
+  | { type: "report"; report: ResearchDigestReport; paper_count: number }
+  | { type: "error"; message: string };
