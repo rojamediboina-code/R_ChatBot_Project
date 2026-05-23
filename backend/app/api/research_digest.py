@@ -144,24 +144,35 @@ async def run_session(
     session_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
+    async with SessionLocal() as preflight_db:
+        preflight_session = await get_research_session(
+            preflight_db,
+            session_id=session_id,
+            user_id=current_user.id,
+        )
+        if not preflight_session:
+            raise HTTPException(status_code=404, detail="Research session not found")
+
+        if preflight_session.status == "running":
+            raise HTTPException(status_code=409, detail="Research session is already running")
+
+        if preflight_session.status == "completed":
+            raise HTTPException(
+                status_code=409,
+                detail="Research session is already completed. Create a new session to run again.",
+            )
+
+    run_topic = preflight_session.topic
+    run_include_pdf = preflight_session.include_pdf_reading
+    run_max_iterations = preflight_session.max_iterations
+    run_max_papers_per_iteration = preflight_session.max_papers_per_iteration
+    run_model = preflight_session.model
+
     async def generate():
         async with SessionLocal() as db:
-            session = await get_research_session(db, session_id=session_id, user_id=current_user.id)
-            if not session:
-                raise HTTPException(status_code=404, detail="Research session not found")
-
-            if session.status == "running":
-                raise HTTPException(status_code=409, detail="Research session is already running")
-
-            if session.status == "completed":
-                raise HTTPException(
-                    status_code=409,
-                    detail="Research session is already completed. Create a new session to run again.",
-                )
-
             await update_research_session_progress(
                 db,
-                session_id=session.id,
+                session_id=session_id,
                 status="running",
                 iterations_completed=0,
                 error_message=None,
@@ -172,17 +183,17 @@ async def run_session(
 
             try:
                 async for event in run_research_digest(
-                    topic=session.topic,
-                    include_pdf_reading=session.include_pdf_reading,
-                    max_iterations=session.max_iterations,
-                    max_papers_per_iteration=session.max_papers_per_iteration,
-                    model=session.model,
+                    topic=run_topic,
+                    include_pdf_reading=run_include_pdf,
+                    max_iterations=run_max_iterations,
+                    max_papers_per_iteration=run_max_papers_per_iteration,
+                    model=run_model,
                 ):
                     step_index += 1
                     event_type = str(event.get("type", "status"))
                     await append_research_update(
                         db,
-                        session_id=session.id,
+                        session_id=session_id,
                         step_index=step_index,
                         event_type=event_type,
                         payload=event,
@@ -191,7 +202,7 @@ async def run_session(
                     if event_type == "iteration_complete":
                         await update_research_session_progress(
                             db,
-                            session_id=session.id,
+                            session_id=session_id,
                             status="running",
                             iterations_completed=int(event.get("iteration", 0)),
                         )
@@ -205,14 +216,14 @@ async def run_session(
                     report = ResearchDigestReport.model_validate(report_payload)
                     await update_research_session_progress(
                         db,
-                        session_id=session.id,
+                        session_id=session_id,
                         status="completed",
                         report=report,
                     )
                 else:
                     await update_research_session_progress(
                         db,
-                        session_id=session.id,
+                        session_id=session_id,
                         status="failed",
                         error_message="Run completed without a final report.",
                     )
@@ -225,14 +236,14 @@ async def run_session(
                 step_index += 1
                 await append_research_update(
                     db,
-                    session_id=session.id,
+                    session_id=session_id,
                     step_index=step_index,
                     event_type="error",
                     payload=error_event,
                 )
                 await update_research_session_progress(
                     db,
-                    session_id=session.id,
+                    session_id=session_id,
                     status="failed",
                     error_message=str(exc),
                 )

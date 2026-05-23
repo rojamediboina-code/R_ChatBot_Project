@@ -38,6 +38,11 @@ thread_title_chain = thread_title_prompt | llm | StrOutputParser()
 
 DEFAULT_IMAGE_MODEL = "gemini/gemini-2.5-flash-image-preview"
 ALLOWED_IMAGE_SIZES = {"1024x1024", "1536x1024", "1024x1536"}
+_PROVIDER_INTERNAL_BLOCK_TYPES = {
+    "reasoning",
+    "redacted_thinking",
+    "thinking",
+}
 
 
 def get_thread_title_style_instruction() -> str:
@@ -115,6 +120,81 @@ def _guess_mime_type(url: str, declared_mime: str | None = None) -> str:
     return guessed or "image/png"
 
 
+def _content_to_text(content: object) -> str:
+    """Extract user-visible text and drop provider-private content blocks."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return "" if content is None else str(content)
+
+    parts: list[str] = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+            continue
+        if not isinstance(block, dict):
+            continue
+
+        block_type = str(block.get("type") or "").lower()
+        if block_type in _PROVIDER_INTERNAL_BLOCK_TYPES:
+            continue
+
+        text = block.get("text")
+        if text is None:
+            text = block.get("content")
+        if text is not None:
+            parts.append(str(text))
+
+    return "".join(parts)
+
+
+def _sanitize_chat_content(content: object, *, allow_images: bool = False) -> str | list[dict]:
+    """Keep only content block shapes accepted by OpenAI-compatible chat APIs."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return _content_to_text(content)
+
+    blocks: list[dict] = []
+    for block in content:
+        if isinstance(block, str):
+            if block:
+                blocks.append({"type": "text", "text": block})
+            continue
+        if not isinstance(block, dict):
+            continue
+
+        block_type = str(block.get("type") or "").lower()
+        if block_type in _PROVIDER_INTERNAL_BLOCK_TYPES:
+            continue
+
+        if block_type in {"text", "input_text", "output_text"}:
+            blocks.append({"type": "text", "text": str(block.get("text") or "")})
+            continue
+
+        if allow_images and block_type in {"image_url", "input_image"}:
+            image_url = block.get("image_url")
+            if isinstance(image_url, dict) and image_url.get("url"):
+                blocks.append({"type": "image_url", "image_url": {"url": str(image_url["url"])}})
+                continue
+            if isinstance(image_url, str):
+                blocks.append({"type": "image_url", "image_url": {"url": image_url}})
+                continue
+            if block.get("url"):
+                blocks.append({"type": "image_url", "image_url": {"url": str(block["url"])}})
+                continue
+
+        text = block.get("text") or block.get("content")
+        if text:
+            blocks.append({"type": "text", "text": str(text)})
+
+    if not blocks:
+        return ""
+    if all(block["type"] == "text" for block in blocks):
+        return "".join(block["text"] for block in blocks)
+    return blocks
+
+
 def _build_current_user_content(
     text: str,
     attachments: list[dict] | None = None,
@@ -143,7 +223,7 @@ def _build_current_user_content(
     # If no usable image blocks were added, keep plain text.
     if len(blocks) == 1:
         return content_text
-    return blocks
+    return _sanitize_chat_content(blocks, allow_images=True)
 
 
 def _extract_source_ids_from_context(rag_context: str) -> set[str]:
@@ -219,9 +299,9 @@ async def stream_chat_response(
 
     for msg in history:
         if msg.role == "user":
-            lc_messages.append(HumanMessage(content=msg.content))
+            lc_messages.append(HumanMessage(content=_sanitize_chat_content(msg.content)))
         else:
-            lc_messages.append(AIMessage(content=msg.content))
+            lc_messages.append(AIMessage(content=_content_to_text(msg.content)))
     lc_messages.append(HumanMessage(content=_build_current_user_content(new_content, attachments)))
 
     chain = _build_chain(model)
@@ -237,12 +317,14 @@ async def stream_chat_response(
     enforce_citations = bool(rag_context) and bool(settings.RAG_ENFORCE_CITATIONS)
     if not enforce_citations:
         async for token in chain.astream({"messages": lc_messages}, config=config):
+            if not isinstance(token, str):
+                token = _content_to_text(token)
             yield token
         return
 
     first_answer = await chain.ainvoke({"messages": lc_messages}, config=config)
     if not isinstance(first_answer, str):
-        first_answer = str(first_answer)
+        first_answer = _content_to_text(first_answer)
 
     allowed_source_ids = _extract_source_ids_from_context(rag_context)
     final_answer = first_answer
@@ -264,7 +346,7 @@ async def stream_chat_response(
         if isinstance(repaired, str):
             final_answer = repaired
         else:
-            final_answer = str(repaired)
+            final_answer = _content_to_text(repaired)
 
     if not _is_citation_valid(final_answer, allowed_source_ids):
         final_answer = (

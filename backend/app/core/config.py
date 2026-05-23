@@ -43,6 +43,16 @@ class Settings(BaseSettings):
     IMAGE_GEN_MODEL: str = "gemini/gemini-2.5-flash-image-preview"
     THREAD_TITLE_STYLE: str = "concise"
 
+    RESEARCH_MCP_URL: str = ""
+    RESEARCH_MCP_AUTH_TOKEN: str = ""
+    RESEARCH_MCP_TOOL_SEARCH: str = "search_papers"
+    RESEARCH_MCP_TOOL_ARXIV: str = ""
+    RESEARCH_MCP_TOOL_CROSSREF: str = ""
+    RESEARCH_MCP_TIMEOUT_SECONDS: int = 20
+    MCP_ARXIV_SERVER_SCRIPT: str = str(
+        Path(__file__).parent.parent.parent / "mcp_servers" / "arxiv_server.py"
+    )
+
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_REDIRECT_URI: str = ""

@@ -1,7 +1,6 @@
-import asyncio
 import copy
-import html
 import json
+import logging
 import re
 import time
 import uuid
@@ -9,7 +8,6 @@ from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any, AsyncIterator
 
-import arxiv
 import httpx
 from langchain_openai import ChatOpenAI
 from pypdf import PdfReader
@@ -17,16 +15,13 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.llm import llm
+from app.ai.mcp.client import arxiv_mcp_session
+from app.ai.mcp.tool_loader import call_mcp_tool
 from app.core.config import settings
 from app.models.research_session import ResearchSession
 from app.models.research_update import ResearchUpdate
 from app.schemas.research_digest import ImportantPaper, ResearchDigestReport
 
-
-ARXIV_QUERY_ENDPOINTS = (
-    "https://export.arxiv.org/api/query?{}",
-    "https://arxiv.org/api/query?{}",
-)
 
 ARXIV_QUERY_STOPWORDS = {
     "are",
@@ -59,15 +54,12 @@ ARXIV_QUERY_STOPWORDS = {
     "with",
 }
 
-ARXIV_SEARCH_TIMEOUT_SECONDS = 12.0
-ARXIV_MIN_REQUEST_INTERVAL_SECONDS = 2.0
 ARXIV_MAX_RESULTS_PER_CALL = 6
-CROSSREF_SEARCH_TIMEOUT_SECONDS = 10.0
 SEARCH_CACHE_TTL_SECONDS = 600.0
 
-_ARXIV_REQUEST_LOCK = asyncio.Lock()
-_ARXIV_LAST_REQUEST_TS = 0.0
 _SEARCH_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+logger = logging.getLogger(__name__)
 
 
 def _cache_key(source: str, query: str, max_results: int) -> str:
@@ -91,6 +83,11 @@ def _set_cached_search_results(key: str, results: list[dict[str, Any]]) -> None:
     _SEARCH_CACHE[key] = (time.monotonic(), copy.deepcopy(results))
 
 
+def _is_transient_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "http 429" in text or "http 503" in text or "timed out" in text
+
+
 def _model_llm(model: str | None) -> ChatOpenAI:
     if model:
         return ChatOpenAI(
@@ -101,11 +98,6 @@ def _model_llm(model: str | None) -> ChatOpenAI:
             max_retries=2,
         )
     return llm
-
-
-def _parse_arxiv_id(url: str) -> str:
-    tail = url.rstrip("/").split("/")[-1]
-    return tail.replace("v", "") if tail.startswith("v") else tail
 
 
 def _score_paper_quality(topic: str, summary: str, published: datetime | None) -> int:
@@ -157,7 +149,38 @@ def _estimate_coverage(topic: str, papers: list[dict[str, Any]]) -> float:
 
 def _is_transient_arxiv_error(exc: Exception) -> bool:
     text = str(exc).lower()
-    return "http 429" in text or "http 503" in text or "timed out" in text
+    return "http 429" in text or "429" in text or "http 503" in text or "timed out" in text or "rate limit" in text
+
+
+def _transient_mcp_http_status(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "429" in text or "503" in text or "504" in text
+
+
+def _is_mcp_not_configured_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "research_mcp_url is not configured" in text
+
+
+def _is_mcp_authentication_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "401" in text or "unauthorized" in text or "authenticatetoken authentication failed" in text
+
+
+def _mcp_search_warning_message(exc: Exception) -> str:
+    if _is_mcp_not_configured_error(exc):
+        return (
+            "Research MCP server is not configured. Set RESEARCH_MCP_URL "
+            "and RESEARCH_MCP_AUTH_TOKEN to enable MCP-backed search."
+        )
+
+    if _is_mcp_authentication_error(exc):
+        return (
+            "Research MCP server authentication failed. Update "
+            "RESEARCH_MCP_AUTH_TOKEN with a valid GitHub personal access token."
+        )
+
+    return f"arXiv search is temporarily unavailable ({exc}). Continuing with collected evidence."
 
 
 def _topic_to_arxiv_query(topic: str) -> str:
@@ -197,6 +220,11 @@ def _topic_to_arxiv_query(topic: str) -> str:
     return topic_clean[:140]
 
 
+def _is_mcp_tool_error(raw: str) -> bool:
+    """Return True when an MCP tool response is an error string rather than JSON data."""
+    return raw.startswith("Error executing tool") or raw.startswith("Error:")
+
+
 async def _search_arxiv(query: str, max_results: int) -> list[dict[str, Any]]:
     bounded_results = max(1, min(max_results, ARXIV_MAX_RESULTS_PER_CALL))
     cache_key = _cache_key("arxiv", query, bounded_results)
@@ -204,101 +232,249 @@ async def _search_arxiv(query: str, max_results: int) -> list[dict[str, Any]]:
     if cached is not None:
         return cached
 
-    async def _wait_for_arxiv_slot() -> None:
-        global _ARXIV_LAST_REQUEST_TS
-        async with _ARXIV_REQUEST_LOCK:
-            now = time.monotonic()
-            wait_for = ARXIV_MIN_REQUEST_INTERVAL_SECONDS - (now - _ARXIV_LAST_REQUEST_TS)
-            if wait_for > 0:
-                await asyncio.sleep(wait_for)
-            _ARXIV_LAST_REQUEST_TS = time.monotonic()
+    # Collect raw strings INSIDE the session but do all JSON parsing OUTSIDE.
+    # Raising exceptions inside `async with arxiv_mcp_session()` causes anyio to
+    # wrap them in an ExceptionGroup, which the client re-raises as
+    # "MCP arxiv server failed to initialize" — masking the real error (e.g. HTTP 429).
+    raw_search: str = ""
+    raw_ranked: str = ""
 
-    def _run_search(query_url_format: str) -> list[dict[str, Any]]:
-        client = arxiv.Client(page_size=bounded_results, delay_seconds=2.0, num_retries=1)
-        client.query_url_format = query_url_format
-        search = arxiv.Search(
-            query=query,
-            max_results=bounded_results,
-            sort_by=arxiv.SortCriterion.Relevance,
+    async with arxiv_mcp_session() as session:
+        raw_search = await call_mcp_tool(
+            session,
+            "search_arxiv",
+            {"query": query, "max_results": bounded_results},
         )
-        out: list[dict[str, Any]] = []
-        for item in client.results(search):
-            out.append(
-                {
-                    "arxiv_id": _parse_arxiv_id(item.entry_id),
-                    "title": item.title.strip(),
-                    "summary": item.summary.strip(),
-                    "url": item.entry_id,
-                    "pdf_url": item.pdf_url,
-                    "published": item.published.isoformat() if item.published else None,
-                    "authors": [a.name for a in item.authors],
-                    "categories": list(item.categories or []),
-                }
-            )
-        return out
-
-    last_exc: Exception | None = None
-    retry_rounds = 1
-    for retry_round in range(1, retry_rounds + 1):
-        for endpoint_index, query_url_format in enumerate(ARXIV_QUERY_ENDPOINTS, start=1):
+        # Only call rank_papers when search returned real data
+        if raw_search and not _is_mcp_tool_error(raw_search):
             try:
-                await _wait_for_arxiv_slot()
-                results = await asyncio.wait_for(
-                    asyncio.to_thread(_run_search, query_url_format),
-                    timeout=ARXIV_SEARCH_TIMEOUT_SECONDS,
+                papers_for_ranking = json.loads(raw_search)
+                if isinstance(papers_for_ranking, dict) and "arxiv_id" in papers_for_ranking:
+                    papers_for_ranking = [papers_for_ranking]
+                elif not isinstance(papers_for_ranking, list):
+                    papers_for_ranking = []
+            except json.JSONDecodeError:
+                papers_for_ranking = []
+
+            if papers_for_ranking:
+                raw_ranked = await call_mcp_tool(
+                    session,
+                    "rank_papers",
+                    {"papers": papers_for_ranking, "query": query},
                 )
-                _set_cached_search_results(cache_key, results)
-                return results
-            except Exception as exc:
-                last_exc = exc
-                if endpoint_index < len(ARXIV_QUERY_ENDPOINTS):
-                    # Keep fallback responsive: move to next endpoint quickly.
-                    await asyncio.sleep(0.4)
 
-        if retry_round < retry_rounds:
-            await asyncio.sleep(0.8)
+    # --- JSON parsing happens outside the session context ---
 
-    raise RuntimeError(f"arXiv search failed across endpoints: {last_exc}")
+    # Check whether the tool returned an error string (e.g. HTTP 429 from arXiv).
+    # Raising here is safe: we are no longer inside the anyio task group.
+    if _is_mcp_tool_error(raw_search):
+        raise RuntimeError(f"arXiv search tool error: {raw_search}")
 
-
-def _crossref_date_to_iso(item: dict[str, Any]) -> str | None:
-    date_parts = (
-        item.get("published-print", {}).get("date-parts")
-        or item.get("published-online", {}).get("date-parts")
-        or item.get("issued", {}).get("date-parts")
-        or []
-    )
-    if not date_parts:
-        return None
-    first = date_parts[0]
-    if not isinstance(first, list) or not first:
-        return None
-
-    def _safe_int(value: Any, default: int) -> int:
-        try:
-            if value is None:
-                return default
-            return int(value)
-        except (TypeError, ValueError):
-            return default
-
-    year = _safe_int(first[0] if len(first) >= 1 else None, 1)
-    month = _safe_int(first[1] if len(first) >= 2 else None, 1)
-    day = _safe_int(first[2] if len(first) >= 3 else None, 1)
-
-    # Keep date components in valid ranges for datetime construction.
-    year = max(1, year)
-    month = min(12, max(1, month))
-    day = min(31, max(1, day))
     try:
-        return datetime(year, month, day, tzinfo=timezone.utc).isoformat()
-    except Exception:
+        papers_payload = json.loads(raw_search)
+    except json.JSONDecodeError as exc:
+        logger.error("Malformed JSON from MCP tool search_arxiv: %s", raw_search)
+        raise ValueError(f"Malformed JSON from MCP search_arxiv: {raw_search}") from exc
+
+    normalized = _normalize_mcp_papers(papers_payload, source="arxiv")
+
+    # Use ranked results if available; fall back to search order on any failure
+    if raw_ranked and not _is_mcp_tool_error(raw_ranked):
+        try:
+            ranked_payload = json.loads(raw_ranked)
+            out = _normalize_mcp_papers(ranked_payload, source="arxiv")
+        except (json.JSONDecodeError, RuntimeError):
+            out = normalized
+    else:
+        out = normalized
+
+    _set_cached_search_results(cache_key, out)
+    return out
+
+
+def _resolve_mcp_tool_name(source: str) -> str:
+    source_lower = source.lower()
+    if source_lower == "arxiv" and settings.RESEARCH_MCP_TOOL_ARXIV.strip():
+        return settings.RESEARCH_MCP_TOOL_ARXIV.strip()
+    if source_lower == "crossref" and settings.RESEARCH_MCP_TOOL_CROSSREF.strip():
+        return settings.RESEARCH_MCP_TOOL_CROSSREF.strip()
+
+    shared = settings.RESEARCH_MCP_TOOL_SEARCH.strip()
+    if not shared:
+        raise RuntimeError("RESEARCH_MCP_TOOL_SEARCH is not configured")
+    return shared
+
+
+def _mcp_request_body(method: str, request_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": method,
+    }
+    if params is not None:
+        body["params"] = params
+    return body
+
+
+def _mcp_request_headers() -> dict[str, str]:
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    token = settings.RESEARCH_MCP_AUTH_TOKEN.strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    return headers
+
+
+def _capture_mcp_session_id(response: httpx.Response) -> None:
+    pass
+
+
+def _extract_json_payload(response: httpx.Response) -> dict[str, Any]:
+    # First check if we got a 2xx status code
+    if response.status_code >= 400:
+        # For error responses, try to parse JSON but have a fallback
+        try:
+            error_data = response.json()
+            raise RuntimeError(f"MCP error response ({response.status_code}): {error_data}")
+        except (ValueError, json.JSONDecodeError):
+            # If we can't parse JSON from error response, use the text or status code
+            text_preview = response.text[:200] if response.text else "(empty)"
+            raise RuntimeError(f"MCP server error ({response.status_code}): {text_preview}")
+    
+    # Try to parse the response as JSON
+    try:
+        payload = response.json()
+    except Exception as exc:
+        # Check if response is empty
+        if not response.text or not response.text.strip():
+            raise RuntimeError("MCP server returned empty response") from exc
+        # Include response preview for debugging
+        preview = response.text[:200] if response.text else "(empty)"
+        raise RuntimeError(f"MCP response was not valid JSON: {exc}. Response: {preview}") from exc
+
+    if not isinstance(payload, dict):
+        raise RuntimeError("MCP response root must be a JSON object")
+    if payload.get("error"):
+        raise RuntimeError(f"MCP error: {payload['error']}")
+
+    return payload
+
+
+async def _mcp_initialize_if_needed(client: httpx.AsyncClient, url: str) -> None:
+    pass
+
+
+def _coerce_paper(raw: dict[str, Any], source: str) -> dict[str, Any] | None:
+    title = str(raw.get("title") or "").strip()
+    if not title:
         return None
 
+    paper_id = str(raw.get("arxiv_id") or raw.get("id") or raw.get("paper_id") or "").strip()
+    if not paper_id:
+        if source == "crossref" and raw.get("doi"):
+            paper_id = f"doi:{str(raw['doi']).strip()}"
+        else:
+            url_for_id = str(raw.get("url") or raw.get("entry_id") or "").strip()
+            if url_for_id:
+                paper_id = url_for_id.rstrip("/").split("/")[-1]
 
-def _strip_html_tags(text: str) -> str:
-    unescaped = html.unescape(text or "")
-    return re.sub(r"<[^>]+>", " ", unescaped).strip()
+    if not paper_id:
+        return None
+
+    summary = str(raw.get("summary") or raw.get("abstract") or "").strip()
+    url = str(raw.get("url") or raw.get("entry_id") or "").strip()
+    pdf_url_value = raw.get("pdf_url") or raw.get("pdfUrl")
+    pdf_url = str(pdf_url_value).strip() if pdf_url_value else None
+    published_value = raw.get("published") or raw.get("published_at") or raw.get("date")
+    published = str(published_value).strip() if published_value else None
+
+    authors: list[str] = []
+    for author in raw.get("authors") or []:
+        if isinstance(author, str):
+            text = author.strip()
+            if text:
+                authors.append(text)
+        elif isinstance(author, dict):
+            full_name = str(author.get("name") or "").strip()
+            if full_name:
+                authors.append(full_name)
+
+    categories_raw = raw.get("categories") or raw.get("subjects") or []
+    categories = [str(item).strip() for item in categories_raw if str(item).strip()]
+
+    return {
+        "arxiv_id": paper_id,
+        "title": title,
+        "summary": summary[:3000],
+        "url": url,
+        "pdf_url": pdf_url,
+        "published": published,
+        "authors": authors,
+        "categories": categories,
+    }
+
+
+def _extract_mcp_tool_payload(payload: dict[str, Any]) -> Any:
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return result
+
+    content = result.get("content")
+    if isinstance(content, list):
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "json" and "json" in item:
+                return item.get("json")
+            if item.get("type") == "text" and "text" in item:
+                text_value = str(item.get("text") or "").strip()
+                if not text_value:
+                    continue
+                try:
+                    return json.loads(text_value)
+                except Exception:
+                    return text_value
+
+    structured = result.get("structuredContent")
+    if structured is not None:
+        return structured
+
+    return result
+
+
+def _normalize_mcp_papers(payload: Any, source: str) -> list[dict[str, Any]]:
+    data = payload
+    
+    # Handle case where payload is a single dict paper (not wrapped in list)
+    if isinstance(payload, dict):
+        # Check if this is a container dict with papers/results/items
+        if "papers" in payload and isinstance(payload.get("papers"), list):
+            data = payload["papers"]
+        elif "results" in payload and isinstance(payload.get("results"), list):
+            data = payload["results"]
+        elif "items" in payload and isinstance(payload.get("items"), list):
+            data = payload["items"]
+        # Check if it looks like a single paper dict (has arxiv_id, title, summary)
+        elif "arxiv_id" in payload and "title" in payload:
+            data = [payload]  # Wrap single paper in a list
+        else:
+            raise RuntimeError("MCP tool response must be a list of papers or include papers/results/items")
+
+    if not isinstance(data, list):
+        raise RuntimeError("MCP tool response must be a list of papers or include papers/results/items")
+
+    out: list[dict[str, Any]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        normalized = _coerce_paper(item, source=source)
+        if normalized:
+            out.append(normalized)
+
+    return out
 
 
 async def _search_crossref(query: str, max_results: int) -> list[dict[str, Any]]:
@@ -308,59 +484,57 @@ async def _search_crossref(query: str, max_results: int) -> list[dict[str, Any]]
     if cached is not None:
         return cached
 
-    url = "https://api.crossref.org/works"
-    params = {
-        "query.bibliographic": query,
-        "rows": str(bounded_results),
-        "sort": "relevance",
-        "order": "desc",
-    }
-    headers = {
-        "User-Agent": "research-digest-agent/1.0 (mailto:support@example.com)",
-    }
-
-    async with httpx.AsyncClient(timeout=CROSSREF_SEARCH_TIMEOUT_SECONDS) as client:
-        response = await client.get(url, params=params, headers=headers)
-        response.raise_for_status()
-        payload = response.json()
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(
+                "https://api.crossref.org/works",
+                params={
+                    "query": query,
+                    "rows": bounded_results,
+                    "sort": "relevance",
+                    "order": "desc",
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+    except Exception as exc:
+        if _is_transient_error(exc):
+            raise RuntimeError(f"Crossref search timed out: {exc}") from exc
+        raise RuntimeError(f"Crossref search failed: {exc}") from exc
 
     items = payload.get("message", {}).get("items", [])
-    out: list[dict[str, Any]] = []
+    papers: list[dict[str, Any]] = []
     for item in items:
-        titles = item.get("title") or []
-        title = titles[0].strip() if titles and isinstance(titles[0], str) else "Untitled"
-        doi = str(item.get("DOI") or "").strip()
-        if not doi:
+        if not isinstance(item, dict):
             continue
-        url_value = str(item.get("URL") or f"https://doi.org/{doi}")
+        title = str(item.get("title", [None])[0] or "").strip() if item.get("title") else None
+        if not title:
+            continue
+        doi = str(item.get("DOI", "")).strip()
+        abstract = str(item.get("abstract", "")).strip()
+        published = str(item.get("published-online", {}).get("date-time", "")).strip()
+        authors = [
+            f"{a.get('given', '')} {a.get('family', '')}".strip()
+            for a in item.get("author", [])
+            if isinstance(a, dict)
+        ]
+        url = str(item.get("URL", "")).strip()
 
-        abstract = _strip_html_tags(str(item.get("abstract") or ""))
-        if not abstract:
-            abstract = _strip_html_tags(str(item.get("container-title", [""])[0]))
+        paper = {
+            "arxiv_id": f"doi:{doi}" if doi else url.split("/")[-1] if url else "",
+            "title": title,
+            "summary": abstract[:3000] if abstract else "",
+            "url": url,
+            "pdf_url": None,
+            "published": published,
+            "authors": [a for a in authors if a],
+            "categories": ["crossref"],
+        }
+        if paper["arxiv_id"]:
+            papers.append(paper)
 
-        authors = []
-        for author in item.get("author", []) or []:
-            given = str(author.get("given") or "").strip()
-            family = str(author.get("family") or "").strip()
-            full = f"{given} {family}".strip()
-            if full:
-                authors.append(full)
-
-        out.append(
-            {
-                "arxiv_id": f"doi:{doi}",
-                "title": title,
-                "summary": abstract[:3000],
-                "url": url_value,
-                "pdf_url": None,
-                "published": _crossref_date_to_iso(item),
-                "authors": authors,
-                "categories": list(item.get("subject") or []),
-            }
-        )
-
-    _set_cached_search_results(cache_key, out)
-    return out
+    _set_cached_search_results(cache_key, papers)
+    return papers
 
 
 async def _fetch_pdf_excerpt(pdf_url: str) -> str | None:
@@ -525,17 +699,46 @@ async def run_research_digest(
             "iteration": iteration,
             "message": f"Searching arXiv with query: {query}",
         }
+        yield {
+            "type": "status",
+            "stage": "search",
+            "iteration": iteration,
+            "message": "Searching MCP",
+        }
+        yield {
+            "type": "tool_call",
+            "tool_call": "mcp://arxiv-server/search_arxiv",
+            "iteration": iteration,
+        }
+        yield {
+            "type": "tool_call",
+            "tool_call": "mcp://arxiv-server/rank_papers",
+            "iteration": iteration,
+        }
 
         try:
             found = await _search_arxiv(query, max_papers_per_iteration)
         except Exception as exc:
+            if "MCP arxiv server failed to initialize" in str(exc):
+                yield {
+                    "type": "error",
+                    "stage": "search",
+                    "iteration": iteration,
+                    "message": "MCP server unavailable",
+                }
+                break
+
             yield {
                 "type": "warning",
                 "stage": "search",
                 "iteration": iteration,
-                "message": f"arXiv search is temporarily unavailable ({exc}). Continuing with collected evidence.",
+                "message": _mcp_search_warning_message(exc),
             }
             found = []
+
+            if _is_mcp_not_configured_error(exc) or _is_mcp_authentication_error(exc):
+                break
+
             try:
                 found = await _search_crossref(query, max_papers_per_iteration)
             except Exception as fallback_exc:

@@ -12,6 +12,9 @@ psycopg2-binary
 
 openai
 arxiv
+mcp_simple_arxiv
+mcp>=1.0.0
+langchain-mcp-adapters>=0.1.0
 langchain
 langchain-core
 langchain-experimental

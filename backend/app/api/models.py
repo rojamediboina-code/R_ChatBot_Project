@@ -17,11 +17,22 @@ _EXCLUDE_PREFIXES = (
     "whisper",
     "tts",
 )
+_EXCLUDE_SUBSTRINGS = (
+    "embedding",
+    "imagen",
+    "image-generation",
+    "redacted_thinking",
+    "thinking",
+    "whisper",
+)
 
 
 def _is_chat_model(model_id: str) -> bool:
     lower = model_id.lower()
-    return not any(lower.startswith(p) for p in _EXCLUDE_PREFIXES)
+    return (
+        not any(lower.startswith(p) for p in _EXCLUDE_PREFIXES)
+        and not any(part in lower for part in _EXCLUDE_SUBSTRINGS)
+    )
 
 
 @router.get("")
